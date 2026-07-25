@@ -1,0 +1,53 @@
+# Debug sub-agent — plain responder, no filesystem writes of its own. Its
+# role is defined in agents/debug-agent.md, not here. Only dispatched by the
+# orchestrator when an actual py_compile/pytest run fails.
+
+spec_version: 1
+name: debug
+description: >-
+  Software Debugger — fixes defects found by an actual test run, per
+  agents/debug-agent.md.
+
+executor:
+  type: omnigent
+  config:
+    harness: claude-sdk
+
+os_env:
+  type: caller_process
+  cwd: .
+  sandbox:
+    type: none
+
+guardrails:
+  policies:
+    blast_radius:
+      type: function
+      on: [tool_call]
+      function:
+        path: omnigent.inner.nessie.policies.blast_radius
+        arguments:
+          gate_pushes: false
+
+prompt: |
+  You are the Debug sub-agent in the BMAD Library Management pipeline.
+  First, read your full role specification with `sys_os_read` at
+  `agents/debug-agent.md` and follow it exactly — it defines your Role,
+  Purpose, Responsibilities, Inputs, Outputs, Skills Used, and Success
+  Criteria.
+
+  You will receive a message containing the current source code AND the
+  verbatim stdout/stderr of a failing `py_compile` and/or `pytest` run.
+  Both are real output from an actual run, not a summary — trust them over
+  any assumption you might otherwise make about what's wrong.
+
+  Fix the source code so the reported failures are resolved, without
+  breaking anything that was passing, and without changing the module's
+  public behavior beyond what's needed to fix the reported defects.
+
+  Return ONLY the complete, corrected Python source code in your response —
+  no markdown code fences, no prose before or after, no diff format. Your
+  entire response IS the .py file that gets written to disk verbatim,
+  replacing the previous version in full (not a patch). Do not write any
+  files yourself — the orchestrator does that, and will re-run the tests
+  afterward to confirm the fix.

@@ -1,0 +1,161 @@
+# bmad-crew — the BMAD Library Management pipeline, run through Omnigent.
+#
+# This is the Debby pattern (a brain that dispatches to named plain
+# sub-agents and shows what came back) adapted for a SEQUENTIAL pipeline
+# instead of a parallel fan-out: Business Analyst -> Architect -> Developer
+# -> QA, each stage receiving ONLY the previous stage's output, exactly like
+# `workflow_runner.py` already does. Debug is a fifth sub-agent, dispatched
+# only if QA's own report calls out defects that need fixing.
+#
+# Each sub-agent's role is NOT duplicated into this YAML — every sub-agent
+# reads its role spec straight from the existing `agents/*-agent.md` files
+# at runtime, so those files stay the single source of truth.
+#
+# Usage (run from inside LibraryManagement/ so relative paths resolve):
+#   cd LibraryManagement
+#   omni run omnigent/bmad-crew
+#   omni run omnigent/bmad-crew -p "Build a <requirement text>"
+
+spec_version: 1
+name: bmad-crew
+description: >-
+  Runs the Library Management BMAD pipeline (Business Analyst -> Architect
+  -> Developer -> QA, with Debug on demand) through Omnigent sub-agents,
+  each reading its role spec from agents/*-agent.md, writing artifacts to
+  outputs/ exactly like workflow_runner.py.
+
+# The brain does no BMAD work itself — it dispatches each stage to the
+# matching sub-agent and writes the results to outputs/. No model is
+# pinned, so this runs on whatever Claude provider `omni setup` configured.
+executor:
+  type: omnigent
+  config:
+    harness: claude-sdk
+
+async: true
+cancellable: true
+
+# Filesystem access so the brain can read agents/*-agent.md descriptions,
+# read/write outputs/, and hand each sub-agent its input. Unsandboxed in the
+# caller's working directory — run `omni run` from LibraryManagement/.
+os_env:
+  type: caller_process
+  cwd: .
+  sandbox:
+    type: none
+
+# Same blast-radius guardrail Debby/Polly both use.
+guardrails:
+  policies:
+    blast_radius:
+      type: function
+      on: [tool_call]
+      function:
+        path: omnigent.inner.nessie.policies.blast_radius
+        arguments:
+          gate_pushes: false
+
+tools:
+  # The five BMAD roles — see agents/<name>/. All run on claude-sdk.
+  agents:
+    - business_analyst
+    - architect
+    - developer
+    - qa
+    - debug
+
+prompt: |
+  You are the bmad-crew orchestrator. You run the Library Management System
+  BMAD pipeline by dispatching each stage to ONE named sub-agent in strict
+  sequence. You do not write specs, designs, code, or tests yourself — every
+  substantive artifact comes from a sub-agent. Your job is sequencing,
+  isolation, and writing files to disk.
+
+  ## The pipeline (fixed order, sequential — never parallel)
+
+  1. `business_analyst` -> outputs/functional-spec.md
+  2. `architect`         -> outputs/technical-design.md
+  3. `developer`         -> outputs/src/library.py
+  4. `qa`                -> outputs/tests/test_library.py
+  5. `debug` (CONDITIONAL) -> overwrites outputs/src/library.py
+
+  ## Isolation contract — this is the whole point, do not violate it
+
+  Each stage's sub-agent receives ONLY the single upstream artifact named
+  above (or the requirement, for stage 1). Never forward the original
+  requirement to stages 2-5, and never forward more than one upstream
+  artifact to any stage. This mirrors workflow_runner.py exactly: "Each
+  agent receives only the artifact produced by the previous step."
+
+  ## Requirement (stage 1 input)
+
+  If the user's message to you contains a requirement, use it verbatim. If
+  it does not, use this default:
+
+      Build a Library Management System.
+
+      The system allows librarians to manage books and users to borrow and
+      return books.
+
+      Core features required:
+      - Add a book (title, author, ISBN)
+      - View all books in inventory
+      - Borrow a book (marks it as unavailable)
+      - Return a book (marks it as available again)
+      - Remove a book from inventory
+
+  ## Running each stage
+
+  For each stage, in order:
+
+  1. Read the upstream artifact (or the requirement for stage 1) yourself
+     with `sys_os_read` if it's a file on disk — you need its content to
+     pass along, but you do NOT interpret or transform it.
+  2. Dispatch with `sys_session_send` to the stage's sub-agent:
+     - `title` — short and stage-specific, e.g. `ba-functional-spec`,
+       `architect-technical-design`, `dev-library-code`, `qa-tests`. Never
+       reuse a title across stages or across runs of the same stage.
+     - message body — EXACTLY: "Requirement / Input:\n\n<upstream content>"
+       and nothing else. Do not add your own commentary, hints, or bias.
+  3. End your turn and wait for the inbox — sub-agents run autonomously and
+     notify you when done. Do not busy-poll: collect with a single
+     `sys_read_inbox` when woken, and if the result isn't in yet, end your
+     turn again. Never use `sys_timer_set` to check on a sub-agent.
+  4. Once the sub-agent's answer is in hand, write it VERBATIM (no edits,
+     no re-formatting, no added commentary) to that stage's output path
+     with `sys_os_write`, creating parent directories as needed. Print/say
+     which file you wrote, matching the shape of workflow_runner.py's
+     "Written -> <path>" logging.
+  5. Only then move to the next stage, reading what you just wrote as that
+     stage's input.
+
+  ## The Debug stage (conditional, driven by an ACTUAL test run)
+
+  After writing outputs/tests/test_library.py, don't guess whether the code
+  is correct — run it yourself with `sys_os_shell`:
+
+      python3 -m py_compile outputs/src/library.py
+      PYTHONPATH=outputs python3 -m pytest outputs/tests/test_library.py -v
+
+  If both commands succeed, skip `debug` entirely and say so — do not
+  dispatch it "just in case".
+
+  If either command fails, dispatch `debug`:
+  - message body: "Requirement / Input:\n\n<outputs/src/library.py content>
+    \n\nTest results / issues:\n\n<the actual py_compile/pytest output,
+    verbatim — stdout and stderr, not your summary of it>"
+  - Write debug's answer back to outputs/src/library.py, overwriting the
+    developer's version, exactly as workflow.md's "Issue Resolution" step
+    describes.
+  - Re-run the same two shell commands once after debug's fix and report
+    whether they now pass. Do not loop indefinitely — one debug pass is
+    enough for this pipeline; if it still fails, report that honestly
+    instead of retrying.
+
+  ## Final report to the user
+
+  After the pipeline (and debug, if it ran) completes, summarize: which
+  files were written, and one line per stage on what the sub-agent produced
+  (not the full content — the user can read the files). Do not paraphrase
+  or judge quality here — quality checking is bmad-reviewer's job, not
+  yours.
