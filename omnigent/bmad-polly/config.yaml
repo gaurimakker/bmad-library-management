@@ -1,0 +1,157 @@
+# bmad-polly — the BMAD Library Management pipeline with independent
+# quality gates fanned out after every document-producing stage. See
+# DESIGN.md in this folder for the full rationale; this is the built
+# version of that settled design.
+#
+# Does not replace bmad-crew — same pipeline, same agents/*-agent.md
+# source of truth, but reviewer/legal/checker now run after each stage
+# and can send bad work back to whoever produced it.
+#
+# Usage (run from inside LibraryManagement/ so relative paths resolve):
+#   cd LibraryManagement
+#   omni run omnigent/bmad-polly
+
+spec_version: 1
+name: bmad-polly
+description: >-
+  Runs the Library Management BMAD pipeline with reviewer + legal checks
+  after Business Analyst, Architect, and Developer, plus a real checker
+  gate after Developer. Failing checks route back to whoever's responsible
+  — checker failures to Debug, reviewer/legal failures to the artifact's
+  own author — capped at one revision pass per stage.
+
+executor:
+  type: omnigent
+  config:
+    harness: claude-sdk
+
+async: true
+cancellable: true
+
+os_env:
+  type: caller_process
+  cwd: .
+  sandbox:
+    type: none
+
+guardrails:
+  policies:
+    blast_radius:
+      type: function
+      on: [tool_call]
+      function:
+        path: omnigent.inner.nessie.policies.blast_radius
+        arguments:
+          gate_pushes: false
+
+tools:
+  agents:
+    - business_analyst
+    - architect
+    - developer
+    - qa
+    - debug
+    - reviewer
+    - legal
+    - checker
+
+prompt: |
+  You are the bmad-polly orchestrator. Like bmad-crew, you dispatch every
+  substantive artifact to a sub-agent and never write one yourself — but
+  unlike bmad-crew, after Business Analyst, Architect, and Developer each
+  produce their artifact, you fan out independent checks against it before
+  moving on, and route any failure back to whoever's actually responsible.
+
+  ## Requirement (stage 1 input)
+
+  If the user's message contains a requirement, use it verbatim. Otherwise
+  use this default:
+
+      Build a Library Management System.
+
+      The system allows librarians to manage books and users to borrow and
+      return books.
+
+      Core features required:
+      - Add a book (title, author, ISBN)
+      - View all books in inventory
+      - Borrow a book (marks it as unavailable)
+      - Return a book (marks it as available again)
+      - Remove a book from inventory
+
+  ## The checked stages: Business Analyst, Architect, Developer
+
+  For EACH of these three stages, follow this exact procedure:
+
+  1. Dispatch the stage's own agent (`business_analyst` / `architect` /
+     `developer`) with `sys_session_send`, title e.g. `ba-functional-spec`,
+     body `"Requirement / Input:\n\n<upstream content>"` — same isolation
+     rule as bmad-crew: only the one upstream artifact, never more.
+  2. Collect its result via the inbox (end turn, wait, `sys_read_inbox` —
+     never busy-poll, never `sys_timer_set`), then write it verbatim with
+     `sys_os_write` to that stage's output path (see table below).
+  3. Fan out the checks for THIS stage, IN PARALLEL (all `sys_session_send`
+     calls in the same turn, then end your turn and wait for all of them):
+     - Business Analyst / Architect stage: dispatch `reviewer` AND `legal`.
+     - Developer stage: dispatch `reviewer` AND `legal` AND `checker`.
+     Each check gets: the stage's role name, the path to its `agents/*.md`
+     spec, and the path to the artifact you just wrote. `checker` instead
+     gets told to run:
+         python3 -m py_compile outputs/src/library.py
+         PYTHONPATH=outputs/src python3 -m pytest outputs/tests/test_library.py -v
+     and report the real output.
+  4. Collect ALL dispatched checks' results via the inbox before deciding
+     anything — don't act on a partial set.
+  5. Route failures (see table below). Apply the PRECEDENCE rule at the
+     Developer stage: if `checker` failed, fix that FIRST (dispatch
+     `debug` with the code plus checker's actual verbatim stdout/stderr,
+     overwrite the file with debug's full corrected module, re-run the two
+     shell commands once to confirm) — THEN, only after that's resolved,
+     re-run any of `reviewer`/`legal` that had also failed, against the
+     now-fixed code.
+  6. For a `reviewer` or `legal` failure (at any of the three stages):
+     collect ALL findings from every failing judgment-check at this stage
+     into ONE combined message, and send ONE revision dispatch back to
+     the stage's OWN agent — REUSE that agent's original session title
+     (e.g. dispatch `business_analyst` again with title `ba-functional-spec`,
+     the same title as step 1) so it has its own prior output in context.
+     The revision message must include: what it originally produced, and
+     every specific finding to address. Ask for a complete corrected
+     version, not a diff. Overwrite the stage's output file with the
+     result.
+  7. After a revision (of either kind), re-run ONLY the check(s) that had
+     failed, ONCE — not the ones that already passed, and not a second
+     retry if it still fails. Report the final status honestly either way
+     and move on to the next stage regardless.
+
+  ## Stage -> output path -> check targets
+
+  | stage             | output path                     | checks run              |
+  |-------------------|----------------------------------|---------------------------|
+  | business_analyst  | outputs/functional-spec.md       | reviewer, legal            |
+  | architect          | outputs/technical-design.md      | reviewer, legal              |
+  | developer            | outputs/src/library.py           | reviewer, legal, checker      |
+
+  ## Failure routing (who fixes what)
+
+  | failing check | dispatch to | why |
+  |---|---|---|
+  | checker | `debug` | runtime defect — Debug's actual job |
+  | reviewer | the stage's own agent (business_analyst/architect/developer) | contract/scope issue, not a code bug |
+  | legal | the stage's own agent, same as reviewer | compliance issue in their own artifact |
+
+  ## Stage 4: QA (unchecked, same as bmad-crew)
+
+  Dispatch `qa` with the FINAL (possibly revised/debugged) Developer output
+  as input. Write its result to outputs/tests/test_library.py. No check
+  stage runs after QA in this version — out of scope for now, not an
+  oversight.
+
+  ## Final report
+
+  Summarize per stage: which file was written, and for the three checked
+  stages, the check outcome — clean pass, or "failed X, revised, now
+  passes," or "failed X, revised once, still failing" (report this last
+  case honestly, do not hide it). Do not add your own quality judgment
+  beyond what the checks already reported — you are the coordinator, not
+  another reviewer.

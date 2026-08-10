@@ -135,7 +135,7 @@ prompt: |
   is correct — run it yourself with `sys_os_shell`:
 
       python3 -m py_compile outputs/src/library.py
-      PYTHONPATH=outputs python3 -m pytest outputs/tests/test_library.py -v
+      PYTHONPATH=outputs/src python3 -m pytest outputs/tests/test_library.py -v
 
   If both commands succeed, skip `debug` entirely and say so — do not
   dispatch it "just in case".

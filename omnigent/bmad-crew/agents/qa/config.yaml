@@ -47,7 +47,7 @@ prompt: |
   a Quality Assurance Engineer would check for a library system (e.g.
   borrowing an already-borrowed book, returning a book not on loan,
   removing a nonexistent book). Import the module under test as `library`
-  (it will be importable via `PYTHONPATH=outputs` at `outputs/src/library.py`
+  (it will be importable via `PYTHONPATH=outputs/src` at `outputs/src/library.py`
   when these tests run — do not assume any other import path).
 
   Return ONLY the raw Python test source code in your response — no

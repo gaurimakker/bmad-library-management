@@ -126,9 +126,49 @@ by hand:
 python3 print_prompts.py --agent ba
 ```
 
-`omnigent/bmad-crew/` adapts the same sequential pipeline to run through
-Omnigent instead of `workflow_runner.py`, reading role definitions from the
-same `agents/*.md` files rather than duplicating them.
+## Rebuilding it on Omnigent
+
+`workflow_runner.py` is a hand-rolled pipeline I wrote myself. Once it
+worked, I wanted to see what the same pipeline looked like on top of
+[Omnigent](https://github.com/omnigent-ai/omnigent), a real multi-agent
+meta-harness, instead — partly to learn the tool, partly because a
+hand-rolled orchestrator can't easily do the thing I built next (independent
+review agents that can send work back). Everything below lives in
+`omnigent/`, run from inside `LibraryManagement/` with `omni run <path>`,
+and all of it still reads role definitions from the same `agents/*.md`
+files — no duplication, no drift between the two engines.
+
+I built it in three steps, each one still there and still runnable:
+
+1. **`omnigent/bmad-crew/`** — the same BA → Architect → Developer → QA
+   pipeline as `workflow_runner.py`, just dispatched through Omnigent's
+   "Debby" pattern (a brain that hands work to named sub-agents) instead of
+   my own Python loop. Straight-line, no checks — a 1:1 port, meant to prove
+   the isolation contract survives the move before I changed anything.
+2. **`omnigent/bmad-reviewer/`** — a standalone agent that checks one BMAD
+   role's actual output against that role's own declared contract
+   (Inputs/Outputs/Skills Used/Success Criteria in `agents/*-agent.md`) and
+   reports scope creep — e.g. catching a functional spec that snuck in a
+   full data model, which is the Architect's job, not the Business
+   Analyst's. It only reports; it never edits. Running it standalone against
+   the Business Analyst's real output is what surfaced that exact scope-creep
+   case, which is why every stage gets checked in the next step, not just
+   the code.
+3. **`omnigent/bmad-polly/`** — the full pipeline again, this time on
+   Omnigent's "Polly" pattern: `reviewer` (from step 2) plus a new `legal`
+   agent (compliance/PII scan) fan out after every document-producing stage,
+   and a new `checker` agent actually runs `py_compile`/`pytest` after the
+   Developer stage — no LLM judgment, just real pass/fail. A failing
+   `checker` routes to `debug`; a failing `reviewer`/`legal` routes back to
+   whoever wrote that artifact, since a scope or compliance issue isn't
+   Debug's job to fix. Capped at one revision pass per check, same as the
+   base pipeline's own debug loop — if it's still failing after that, the
+   report says so honestly instead of looping forever.
+
+`omnigent/bmad-polly/DESIGN.md` has the fuller reasoning (in particular, why
+checking every stage beat my original plan of only checking the Developer's
+code). `omnigent/with-langfuse.sh` is optional — source it before `omni run`
+if you want traces exported to Langfuse; nothing above needs it.
 
 ## Project Structure
 
