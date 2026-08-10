@@ -1,14 +1,16 @@
 # Library Management System — BMAD Workflow
 
 A sequential multi-agent pipeline that generates a Library Management System
-from a single requirement string, following the BMAD methodology.
+from a single requirement string, following the BMAD methodology (Business
+Analyst → Architect → Developer → QA).
 
-This is the actual working project behind the curated writeup in
-[ai-engineering-showcase](https://github.com/gaurimakker/ai-engineering-showcase/tree/master/02-bmad-ai-workflow)
-— that repo has the architecture diagrams and narrative, this one has the
-full runnable code.
-
----
+I'd read about multi-agent pipelines but every example I found either
+hand-waved the handoffs between agents or let each agent see everything,
+which felt like it defeated the point. I wanted to know what actually
+happens if an agent can *only* see the previous stage's output — no original
+requirement, no memory of earlier artifacts — so I built this to find out.
+It started as a much smaller exercise on a student-management spec before I
+rebuilt it properly here with real scoring and a dashboard.
 
 ## Pipeline
 
@@ -23,8 +25,6 @@ Requirement
 Each agent receives **only** the artifact produced by the previous step.
 No agent has access to the original requirement or any earlier artifact.
 
----
-
 ## Quick Start (Simulation Mode)
 
 Simulation mode runs the full pipeline with placeholder outputs.
@@ -35,8 +35,6 @@ python3 workflow_runner.py
 ```
 
 Outputs are written to `outputs/`.
-
----
 
 ## Connecting Real Execution (Claude Code CLI)
 
@@ -97,8 +95,6 @@ There's a second real executor already wired in: `executors/gemini_executor.py`
 calls the Gemini API directly. Swap it in the same way, by changing the
 import at the top of `workflow_runner.py`.
 
----
-
 ## DeepEval Scoring + Dashboard
 
 `ENABLE_EVALUATION = True` in `workflow_runner.py` runs every stage's output
@@ -133,8 +129,6 @@ python3 print_prompts.py --agent ba
 `omnigent/bmad-crew/` adapts the same sequential pipeline to run through
 Omnigent instead of `workflow_runner.py`, reading role definitions from the
 same `agents/*.md` files rather than duplicating them.
-
----
 
 ## Project Structure
 
@@ -171,8 +165,6 @@ LibraryManagement/
 └── README.md
 ```
 
----
-
 ## Verifying the Workflow
 
 After running in simulation mode:
@@ -187,3 +179,22 @@ python3 -m py_compile outputs/src/library.py && echo "Syntax OK"
 # Generated tests pass against generated code
 PYTHONPATH=outputs python3 -m pytest outputs/tests/test_library.py -v
 ```
+
+## Rough edges / what I'd do differently
+
+- Only `AnswerRelevancyMetric` is wired into the DeepEval scoring. It tells
+  you the output is relevant to the input, not that it's *correct* —
+  `FaithfulnessMetric` would catch an Architect stage that quietly
+  contradicts the spec it was handed, which relevancy alone won't.
+- The isolation contract is enforced by convention (each executor is just
+  never given anything but the previous artifact), not by anything that
+  would fail loudly if I broke it later by passing extra context in by
+  accident. A stricter version would validate that at the orchestrator level.
+- Evaluation is per-agent-step. I never got to scoring the whole pipeline
+  end-to-end as a single trace, which would catch drift that only shows up
+  after two or three handoffs compound.
+- `omnigent/bmad-crew/` and `workflow_runner.py` are two separate ways of
+  running the same pipeline that I built at different points and never
+  merged into one — they both work, but maintaining two orchestrators for
+  one pipeline is exactly the kind of duplication I'd clean up first if I
+  kept building on this.
